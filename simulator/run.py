@@ -7,7 +7,7 @@ import argparse
 import json
 import random
 import statistics
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .core import controller_core as cc
 from .core import optimizer_core as oc
@@ -58,9 +58,9 @@ def price(t):
     return OFFPEAK if is_offpeak(t) else PEAK
 
 
-def device_configs():
-    out = [cc.DeviceConfig(CAR, 1, CAR_PARAMS, VALUES[CAR], is_car=True)]
-    out += [cc.DeviceConfig(n, 2, AC_PARAMS, VALUES[n]) for n in ACS]
+def device_configs(values=VALUES, estimated: bool = False):
+    out = [cc.DeviceConfig(CAR, 1, CAR_PARAMS, values[CAR], is_car=True)]
+    out += [cc.DeviceConfig(n, 2, replace(AC_PARAMS, use_estimated=estimated), values[n]) for n in ACS]
     return out
 
 
@@ -140,12 +140,16 @@ class Checker:
 # ---------------------------------------------------------------------- simulation
 
 
-def simulate(profile: Profile, seed: int, start: float = 5 * 3600, end: float = 23.5 * 3600, hysteresis: float = 0.0) -> dict:
+def simulate(profile: Profile, seed: int, start: float = 5 * 3600, end: float = 23.5 * 3600, hysteresis: float = 0.0, estimated: bool = False, values=VALUES) -> dict:
     rnd = random.Random(seed)
     weather, base = Weather(profile, rnd), BaseLoad(rnd, profile.appliances)
     car = SimCar(rnd)
-    acs = {n: SimAC(rnd) for n in ACS}
-    ctrl = cc.Controller(device_configs(), cparams=cc.ControllerParams(hysteresis=hysteresis))
+    winter = profile.ac_kw is not None
+    acs = {n: SimAC(rnd, profile.ac_kw[i] if winter else None) for i, n in enumerate(ACS)}
+    ctrl = cc.Controller(device_configs(values, estimated), cparams=cc.ControllerParams(hysteresis=hysteresis))
+    if winter:  # already learned, as after a few days
+        for n, ac in acs.items():
+            ctrl.states[n].est_on = ac.kw
     checker = Checker({c.name: c.params for c in device_configs()})
     manual_until: dict[str, float] = {}
     alphas = {1: profile.alpha_car, 2: round(1 - profile.alpha_car, 6)}
@@ -182,7 +186,7 @@ def simulate(profile: Profile, seed: int, start: float = 5 * 3600, end: float = 
                 dev = car if name == CAR else acs[name]
                 dev.on = on
                 manual_until[name] = t + MANUAL_HOURS
-        pv = clear_sky(t, profile.peak_kw) * weather.factor(t)
+        pv = clear_sky(t, profile.peak_kw, profile.sun_hours) * weather.factor(t)
         house = base.power(t) + profile.pulse_kw(t)
         dev_power = {CAR: car.power(), **{n: ac.power() for n, ac in acs.items()}}
         net = house + sum(dev_power.values()) - pv
@@ -200,7 +204,7 @@ def simulate(profile: Profile, seed: int, start: float = 5 * 3600, end: float = 
         checker.overload(t, max(0.0, net), controllable_on)
 
         p_imp = price(t)
-        value_delivered = sum(VALUES[n] * dev_power[n] for n in dev_power)
+        value_delivered = sum(values[n] * dev_power[n] for n in dev_power)
         stats["cost"] += (max(0, net) * p_imp - max(0, -net) * SELL - value_delivered) / 3600
         stats["import_kwh"] += max(0, net) / 3600
         stats["export_kwh"] += max(0, -net) / 3600
@@ -209,7 +213,7 @@ def simulate(profile: Profile, seed: int, start: float = 5 * 3600, end: float = 
         # --- ideal plan (no guards, instantaneous surplus, instant devices), every sensor period
         if t % SENSOR_PERIOD == 0:
             e = pv - house
-            consumers = [oc.Consumer(c.name, c.group, c.params.levels, c.value_peak, ideal_levels.get(c.name, 0.0)) for c in device_configs()]
+            consumers = [oc.Consumer(c.name, c.group, c.params.levels, c.value_peak, ideal_levels.get(c.name, 0.0)) for c in device_configs(values)]
             groups = [oc.Group(g, a) for g, a in alphas.items()]
             house_import = max(0.0, -e)
             plan = oc.water_fill(consumers, groups, max(0.0, e), max(0.0, LIMIT - house_import), p_imp, SELL)
@@ -218,7 +222,7 @@ def simulate(profile: Profile, seed: int, start: float = 5 * 3600, end: float = 
         if car.full:
             ideal_x[CAR] = 0.0
         ideal_net = house + sum(ideal_x.values()) - pv
-        stats["ideal_cost"] += (max(0, ideal_net) * p_imp - max(0, -ideal_net) * SELL - sum(VALUES[n] * x for n, x in ideal_x.items())) / 3600
+        stats["ideal_cost"] += (max(0, ideal_net) * p_imp - max(0, -ideal_net) * SELL - sum(values[n] * x for n, x in ideal_x.items())) / 3600
         stats["ideal_import_kwh"] += max(0, ideal_net) / 3600
         stats["ideal_export_kwh"] += max(0, -ideal_net) / 3600
         stats["ideal_delivered_kwh"] += sum(ideal_x.values()) / 3600
@@ -241,8 +245,8 @@ def simulate(profile: Profile, seed: int, start: float = 5 * 3600, end: float = 
             alphas=alphas,
             day=str(int(t // DAY)),
             devices={
-                CAR: cc.DeviceInput(manual=manual_until.get(CAR, 0) > t, on=car.on, level=car.level, measured=car.power(), held_level=profile.held_car_kw(t)),
-                **{n: cc.DeviceInput(manual=manual_until.get(n, 0) > t, on=acs[n].reported(t)) for n in ACS},
+                CAR: cc.DeviceInput(available=not winter, manual=manual_until.get(CAR, 0) > t, on=car.on, level=car.level, measured=car.power(), held_level=profile.held_car_kw(t)),
+                **{n: cc.DeviceInput(manual=manual_until.get(n, 0) > t, on=acs[n].reported(t), available=acs[n].asks()) for n in ACS},
             },
         )
         out = ctrl.step(inputs) if t % CYCLE == 0 else ctrl.fast(inputs)
@@ -306,9 +310,12 @@ def main(argv=None):
     ap.add_argument("--profile", action="append")
     ap.add_argument("--json")
     ap.add_argument("--hysteresis", type=float, default=0.0, help="€/h: keep the current plan unless the best is worth more")
+    ap.add_argument("--estimated", action="store_true", help="count the estimated power of the air conditioners, not the nominal one")
+    ap.add_argument("--values", help="value of 1 kWh, €: car and the four air conditioners (0.08,0.07,...)")
     args = ap.parse_args(argv)
+    values = dict(zip((CAR, *ACS), map(float, args.values.split(",")), strict=True)) if args.values else VALUES
     chosen = [p for p in profiles() if not args.profile or p.name in args.profile]
-    results = [simulate(p, s, hysteresis=args.hysteresis) for p in chosen for s in range(args.seeds)]
+    results = [simulate(p, s, hysteresis=args.hysteresis, estimated=args.estimated, values=values) for p in chosen for s in range(args.seeds)]
     print(report(results))
     bad = [(r["profile"], r["seed"], v) for r in results for v in r["violations"]]
     print(f"\nViolaciones de invariantes: {len(bad)}")
