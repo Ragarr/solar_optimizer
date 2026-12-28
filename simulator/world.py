@@ -32,6 +32,10 @@ class Profile:
     # a house load pulsing +-amplitude every period around a mean (start, end, mean kW, amplitude kW, period s)
     pulse: tuple[float, float, float, float, float] | None = None
     held_car: tuple[float, float, float] | None = None  # charge plan "Fixed" (start, end, kW)
+    sun_hours: tuple[float, float] = (7.5, 19.5)
+    # Real power (kW) of each air conditioner, when it is not the nominal one: then they also heat a
+    # cold house and only ask for power until their setpoint. Without the car
+    ac_kw: tuple[float, ...] | None = None
 
     def pulse_kw(self, t: float) -> float:
         if self.pulse is None or not self.pulse[0] <= t < self.pulse[1]:
@@ -62,13 +66,15 @@ def profiles() -> list[Profile]:
             pulse=(19.5 * 3600, 21.5 * 3600, 1.65, 1.0, 10.0),
             held_car=(19.5 * 3600, 21.5 * 3600, round(16 * SimCar.W_PER_A, 3)),
         ),
+        # December without the car: the air conditioners draw 1.0-1.3 kW, not their nominal 0.8
+        Profile("winter_heating", "walk", peak_kw=5.0, sun_hours=(8.6, 18.0), ac_kw=(1.3, 1.17, 1.03, 0.87)),
     ]
     return out
 
 
-def clear_sky(t: float, peak: float) -> float:
-    """Bell-shaped clear-sky production between 7:30 and 19:30 (kW)"""
-    sunrise, sunset = 7.5 * 3600, 19.5 * 3600
+def clear_sky(t: float, peak: float, sun_hours: tuple[float, float] = (7.5, 19.5)) -> float:
+    """Bell-shaped clear-sky production between sunrise and sunset (kW)"""
+    sunrise, sunset = (h * 3600 for h in sun_hours)
     if t <= sunrise or t >= sunset:
         return 0.0
     x = (t - sunrise) / (sunset - sunrise)
@@ -140,9 +146,13 @@ class SimAC:
     flicker back to the previous value for a few seconds (as air_cloud does)"""
 
     KW = 0.8
+    ASK_BELOW, SETPOINT = 22.0, 23.5
 
-    def __init__(self, rnd):
+    def __init__(self, rnd, kw: float | None = None):
         self.rnd = rnd
+        self.kw = self.KW if kw is None else kw
+        self.heats = kw is not None
+        self.room, self.near = 15.5, 0.0  # room temperature and extra warmth around the unit (°C)
         self.on = False
         self.queue: list[Order] = []
         self.flicker_until = 0.0
@@ -158,12 +168,18 @@ class SimAC:
             self.on = o.kind == "on"
             if prev != self.on and self.rnd.random() < 0.3:
                 self.flicker_until, self.flicker_value = now + 20 + self.rnd.uniform(0, 10), prev
+        # The unit measures its own warm air: +5 °C soon after starting, gone soon after stopping
+        self.near += ((5.0 if self.on else 0.0) - self.near) / 600
+        self.room += (1.5 if self.on else -0.3) / 3600
+
+    def asks(self):
+        return not self.heats or self.room + self.near < (self.SETPOINT if self.on else self.ASK_BELOW)
 
     def reported(self, now):
         return self.flicker_value if now < self.flicker_until else self.on
 
     def power(self):
-        return self.KW if self.on else 0.0
+        return self.kw if self.on else 0.0
 
 
 class BaseLoad:
