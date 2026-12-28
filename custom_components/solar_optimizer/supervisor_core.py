@@ -149,6 +149,7 @@ class GlobalState:
     sensors_bad_since: float | None = None
     last_plan: float | None = None
     shed_wait_until: float = 0.0
+    hurry_until: float = 0.0  # "apply now": until then the confirmations are skipped (nothing else)
     # Ceiling (kW, 0 = stopped) of each device shed during the current overload: the plan cannot
     # raise it above that until the overload ends
     shed_caps: dict[str, float] = field(default_factory=dict)
@@ -358,16 +359,17 @@ class Supervisor:
         if dev.last_command is not None and now - dev.last_command < p.command_separation:
             return None
         held = now - (dev.since if dev.since is not None else now)
+        hurry = now < g.hurry_until
         if want_on and not dev.on:
             if not dry_run and p.modulable and not _close(planned, dev.level) and self._level_change_allowed(dev, p, now):
                 # Prepare the level while the start is being confirmed
                 return Command(name, LEVEL, planned, "nivel previo al arranque")
-            if held >= p.confirm_on and self.can_start(dev, p, g, now):
-                return Command(name, ON, planned, "arranque confirmado")
+            if (hurry or held >= p.confirm_on) and self.can_start(dev, p, g, now):
+                return Command(name, ON, planned, "arranque pedido" if hurry else "arranque confirmado")
             return None
         if not want_on and dev.on:
-            if held >= p.confirm_off and self.can_stop(dev, p, now):
-                return Command(name, OFF, 0.0, "parada confirmada")
+            if (hurry or held >= p.confirm_off) and self.can_stop(dev, p, now):
+                return Command(name, OFF, 0.0, "parada pedida" if hurry else "parada confirmada")
             return None
         if want_on and dev.on and p.modulable and not _close(planned, dev.level) and self._level_change_allowed(dev, p, now):
             return Command(name, LEVEL, planned, "cambio de nivel")

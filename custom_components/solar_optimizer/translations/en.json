@@ -486,6 +486,9 @@
         "button": {
             "end_manual": {
                 "name": "Back to automatic"
+            },
+            "run_now": {
+                "name": "Apply now"
             }
         },
         "switch": {

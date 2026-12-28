@@ -482,6 +482,9 @@
         "button": {
             "end_manual": {
                 "name": "Retour en automatique"
+            },
+            "run_now": {
+                "name": "Appliquer maintenant"
             }
         },
         "switch": {

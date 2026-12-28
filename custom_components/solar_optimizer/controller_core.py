@@ -565,14 +565,14 @@ class Controller:
                 return "separación", "separación entre arranques"
             return "excedente", "no compensa con el excedente actual"
         if want:  # off, the plan wants it on
-            if held_for < p.confirm_on:
+            if held_for < p.confirm_on and now >= self.g.hurry_until:
                 return "confirmando arranque", f"confirmando arranque {held_for / 60:.1f}/{p.confirm_on / 60:.0f} min"
             return "arrancando", "arranque en curso"
         # on, the plan wants it off
         why = "no disponible" if not di.available else "no compensa"
         if status.stop_at is not None and status.stop_at > now + EPS:
             return f"T_on ({why})", f"{why}; tiempo mínimo encendido, puede parar en {left(status.stop_at)}"
-        if held_for < p.confirm_off:
+        if held_for < p.confirm_off and now >= self.g.hurry_until:
             return f"confirmando parada ({why})", f"{why}; confirmando parada {held_for / 60:.1f}/{p.confirm_off / 60:.0f} min"
         return "parando", "parada en curso"
 

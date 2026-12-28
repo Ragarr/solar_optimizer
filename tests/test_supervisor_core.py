@@ -616,3 +616,19 @@ def test_panel_value_overrides_the_configured_one(panel, expected):
     house.inputs_extra = {"car": {"available": False}, **panel}
     house.run(T0, T0 + 300)
     assert {c.device for _, c in house.commands(kind="on")} == {expected}
+
+
+# ---------------------------------------------------------------------- apply now
+
+
+def test_hurry_skips_only_the_confirmations():
+    sup, g = Supervisor(GlobalParams()), GlobalState(hurry_until=T0 + 120)
+    assert sup.decide("ac", DeviceState(level=0.8), AC, g, 0.8, T0).kind == "on"
+    assert sup.decide("ac", DeviceState(on=True, level=0.8, t_on=T0 - 900), AC, g, 0.0, T0).kind == "off"
+    # Minimal times, starts per hour and separation stay
+    assert sup.decide("ac", DeviceState(on=True, level=0.8, t_on=T0 - 899), AC, g, 0.0, T0) is None
+    assert sup.decide("ac", DeviceState(level=0.8, t_off=T0 - 599), AC, g, 0.8, T0) is None
+    assert sup.decide("ac", DeviceState(level=0.8, starts=[T0 - 3000, T0 - 1500]), AC, g, 0.8, T0) is None
+    assert sup.decide("ac", DeviceState(level=0.8), AC, GlobalState(hurry_until=T0 + 120, last_start=T0 - 59), 0.8, T0) is None
+    # The window ends
+    assert sup.decide("ac", DeviceState(level=0.8), AC, g, 0.8, T0 + 120) is None
