@@ -431,3 +431,40 @@ async def test_charge_plan_publishes_covered_occurrences(hass: HomeAssistant):
     assert any(r[4] is None and r[-1] == 1 for r in weekly), weekly  # today's is covered by the one-off
     assert any(r[4] is not None for r in weekly)  # and the rest of the week still has results
     assert any(r[0] == "puntual" for r in rows)
+
+
+async def _press_run_now(hass, world):
+    button = search_entity(hass, "button.solar_optimizer_run_now", "button")
+    with patch("homeassistant.core.ServiceRegistry.async_call", side_effect=world.service):
+        await button.async_press()
+        await hass.async_block_till_done()
+
+
+async def test_run_now_applies_without_confirmations(hass: HomeAssistant):
+    """The button computes and commands at once; the guards stay"""
+    world, t0 = await setup(hass, dry_run=False)
+    await run(hass, world, t0, 300)
+    world.pv = 6.5
+    t = t0 + timedelta(seconds=300)
+    await run(hass, world, t, 20)
+    world.calls.clear()
+    # New surplus, and the car made manual: the button must not touch it
+    car = SolarOptimizerCoordinator.get_coordinator().get_device_by_name("Coche")
+    car._manual_end_time = t + timedelta(hours=1)
+    assert car.is_manual
+    world.set_now(t + timedelta(seconds=20))
+    world.update_power()
+    await _press_run_now(hass, world)
+    assert [c[4] for c in world.device_calls()] == [ACS[0]]  # one start; the other one waits 60 s
+    await run(hass, world, t + timedelta(seconds=30), 90)
+    assert [c[4] for c in world.device_calls()] == ACS
+    check_invariants(world)
+    assert hass.states.get("sensor.solar_optimizer_violations").state == "0"
+
+
+async def test_run_now_in_dry_run_sends_nothing(hass: HomeAssistant):
+    world, t0 = await setup(hass, dry_run=True)
+    world.pv = 4.0
+    await run(hass, world, t0, 300)
+    await _press_run_now(hass, world)
+    assert world.device_calls() == []

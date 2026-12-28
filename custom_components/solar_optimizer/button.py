@@ -1,4 +1,4 @@
-""" Button entities: back to automatic after a manual change """
+""" Button entities: apply the plan now, back to automatic after a manual change """
 
 import logging
 
@@ -16,8 +16,11 @@ _LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
-    """One "back to automatic" button per managed device with manual detection"""
+    """"Apply now" on the central configuration (enumeration only); one "back to automatic" button
+    per managed device with manual detection"""
     if entry.data.get(CONF_DEVICE_TYPE) == CONF_DEVICE_CENTRAL:
+        if entry.data.get(CONF_ALGORITHM) == ALGORITHM_ENUMERATION:
+            async_add_entities([RunNowButton(SolarOptimizerCoordinator.get_coordinator())])
         return
     if entry.data.get(CONF_DEVICE_TYPE) is None:
         return
@@ -27,6 +30,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         return
     async_add_entities([ManagedDeviceEndManualButton(device, coordinator)])
     return
+
+
+class RunNowButton(ButtonEntity):
+    """Computes the plan at once and applies it without waiting for the confirmations"""
+
+    def __init__(self, coordinator: SolarOptimizerCoordinator):
+        self._coordinator = coordinator
+        self._attr_has_entity_name = True
+        self.entity_id = f"{BUTTON_DOMAIN}.solar_optimizer_run_now"
+        self._attr_name = "Apply now"
+        self._attr_translation_key = "run_now"
+        self._attr_unique_id = "solar_optimizer_run_now"
+        self._attr_icon = "mdi:play-circle-outline"
+
+    @property
+    def device_info(self) -> DeviceInfo | None:
+        return DeviceInfo(
+            entry_type=DeviceEntryType.SERVICE,
+            identifiers={(DOMAIN, CONF_DEVICE_CENTRAL)},
+            name="Solar Optimizer",
+            manufacturer=DEVICE_MANUFACTURER,
+            model=INTEGRATION_MODEL,
+        )
+
+    async def async_press(self) -> None:
+        await self._coordinator.runtime.run_now()
 
 
 class ManagedDeviceEndManualButton(ButtonEntity):

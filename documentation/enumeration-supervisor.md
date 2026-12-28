@@ -138,6 +138,7 @@ computed and published (`sensor.solar_optimizer_plan`, attribute `commands`), no
 | `number.solar_optimizer_alpha_group_<g>` | Share of the surplus of group g |
 | `sensor.solar_optimizer_status_<device>` | auto / manual / faulty / excluded (+ when it can start or stop) |
 | `number.solar_optimizer_value_peak_<device>` / `_offpeak_` | €/kWh |
+| `button.solar_optimizer_run_now` | Apply now: computes the plan at once and skips the confirmations for 2 min; every other guard stays |
 | `button.solar_optimizer_end_manual_<device>` | Back to automatic |
 | `switch.enable_solar_optimizer_<device>` | Included in the plan (never switches the device) |
 

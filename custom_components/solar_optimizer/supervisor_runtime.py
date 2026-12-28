@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from .managed_device import ManagedDevice
 
 _LOGGER = logging.getLogger(__name__)
+HURRY_SEC = 120  # how long "apply now" skips the confirmations
 # One line per cycle when the decision changes (plan, mode, reason of a device), and a summary
 # every DECISION_SUMMARY_SEC. Shown at INFO level.
 _DECISIONS = logging.getLogger(__name__.rsplit(".", 1)[0] + ".decisions")
@@ -485,6 +486,14 @@ class SupervisorRuntime:
         device = self.coordinator.get_device_by_unique_id(action[len(NOTIFICATION_ACTION_END_MANUAL) :])
         if device is not None:
             self.back_to_auto(device, "notification")
+
+    async def run_now(self) -> None:
+        """"Apply now": compute the plan at once and, for a short while, skip the confirmations.
+        Every other guard stays (minimal times, starts per hour, separation, warm-up, manual, dry
+        run). It is a window and not a single cycle because the starts are separated."""
+        now = self.coordinator.now.timestamp()
+        self._get_controller(now).g.hurry_until = now + HURRY_SEC
+        await self.coordinator.async_refresh()
 
     def back_to_auto(self, device, reason: str) -> None:
         """End of the manual mode, of the faulty mark and of the "not absorbing" pause. No
